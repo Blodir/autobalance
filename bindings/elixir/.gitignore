@@ -1,0 +1,10 @@
+/_build/
+/deps/
+/priv/native/
+/hex-release/
+/autobalance-*.tar
+/checksum-Elixir.Autobalance.Native.exs
+/release-source.txt
+/LICENSE
+/erl_crash.dump
+/.elixir_ls/

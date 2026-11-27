@@ -1,0 +1,198 @@
+name: Build and package
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+env:
+  ELIXIR_VERSION: 'v1.19.5-otp-28'
+  OTP_VERSION: '28.5'
+  RUST_VERSION: '1.93.0'
+
+jobs:
+  test:
+    runs-on: ubuntu-22.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: erlef/setup-beam@v1
+        with:
+          elixir-version: ${{ env.ELIXIR_VERSION }}
+          otp-version: ${{ env.OTP_VERSION }}
+          version-type: strict
+          install-rebar: false
+      - name: Validate release tag
+        if: github.ref_type == 'tag'
+        id: version
+        working-directory: bindings/elixir
+        run: |
+          version=$(elixir -e '
+            Mix.start()
+            Mix.Project.in_project(:autobalance, ".", fn _ ->
+              version = Version.parse!(Mix.Project.config()[:version])
+
+              if version.pre != [] or version.build != nil do
+                raise "Expected a stable Mix version without build metadata"
+              end
+
+              IO.write(version)
+            end)
+          ')
+          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Tag must match the Mix version as v$version"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          components: rustfmt
+      - run: cargo fmt --all -- --check
+      - run: cargo test --workspace --locked
+      - run: mix format --check-formatted
+        working-directory: bindings/elixir
+      - run: mix deps.get --check-locked
+        working-directory: bindings/elixir
+      - run: mix test
+        working-directory: bindings/elixir
+
+  prebuild:
+    if: github.ref_type == 'tag'
+    needs: test
+    name: Build NIF for ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+          - os: macos-15
+            target: aarch64-apple-darwin
+          - os: windows-2022
+            target: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: ${{ matrix.target }}
+      - uses: philss/rustler-precompiled-action@v1.1.5
+        id: nif
+        with:
+          project-dir: .
+          project-name: autobalance_nif
+          project-version: ${{ needs.test.outputs.version }}
+          nif-version: '2.15'
+          target: ${{ matrix.target }}
+          cargo-args: --locked --package autobalance_nif
+      - uses: actions/upload-artifact@v7
+        with:
+          name: nif-${{ matrix.target }}
+          path: ${{ steps.nif.outputs.file-path }}
+          if-no-files-found: error
+          overwrite: true
+
+  release-assets:
+    needs: prebuild
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: nif-*
+          merge-multiple: true
+          path: nifs
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: nifs/*.tar.gz
+          fail_on_unmatched_files: true
+          overwrite_files: false
+
+  hex-package:
+    needs: [test, release-assets]
+    runs-on: ubuntu-22.04
+    defaults:
+      run:
+        working-directory: bindings/elixir
+    env:
+      PACKAGE_VERSION: ${{ needs.test.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: erlef/setup-beam@v1
+        with:
+          elixir-version: ${{ env.ELIXIR_VERSION }}
+          otp-version: ${{ env.OTP_VERSION }}
+          version-type: strict
+          install-rebar: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+      - name: Generate release checksums
+        env:
+          MIX_ENV: prod
+          AUTOBALANCE_BUILD: '1'
+        run: |
+          printf '%s/%s\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" > release-source.txt
+          mix deps.get --check-locked
+          mix rustler_precompiled.download Autobalance.Native --all
+      - name: Build and validate Hex package
+        env:
+          MIX_ENV: prod
+        run: |
+          test -s release-source.txt
+          test -s checksum-Elixir.Autobalance.Native.exs
+          mkdir -p hex-release
+          cp ../../LICENSE LICENSE
+          mix hex.build --output "hex-release/autobalance-$PACKAGE_VERSION.tar"
+          cp release-source.txt checksum-Elixir.Autobalance.Native.exs hex-release/
+      - name: Test the packaged NIF in a fresh consumer
+        run: |
+          export AUTOBALANCE_PACKAGE_DIR="$RUNNER_TEMP/autobalance-package"
+          export MIX_INSTALL_DIR="$RUNNER_TEMP/autobalance-install"
+          export RUSTLER_PRECOMPILED_GLOBAL_CACHE_PATH="$RUNNER_TEMP/autobalance-nif-cache"
+          mkdir -p "$AUTOBALANCE_PACKAGE_DIR"
+          tar -xOf "hex-release/autobalance-$PACKAGE_VERSION.tar" contents.tar.gz |
+            tar -xz -C "$AUTOBALANCE_PACKAGE_DIR"
+          test ! -e "$AUTOBALANCE_PACKAGE_DIR/native"
+          test ! -e "$AUTOBALANCE_PACKAGE_DIR/Cargo.toml"
+          cd "$RUNNER_TEMP"
+          elixir -e '
+            Mix.install([{:autobalance, path: System.fetch_env!("AUTOBALANCE_PACKAGE_DIR")}])
+            false = Code.ensure_loaded?(Rustler)
+
+            group = %{
+              members: [1],
+              ratings: [10.0],
+              names: ["Player"],
+              ranks: [0],
+              group_rating: 10.0,
+              count: 1,
+              uncertainties: [2.0]
+            }
+
+            %{team_players: %{1 => [1]}} = Autobalance.perform([group], 1, [])
+          '
+      - uses: actions/upload-artifact@v7
+        with:
+          name: hex-autobalance-${{ env.PACKAGE_VERSION }}
+          path: bindings/elixir/hex-release/
+          if-no-files-found: error
+          overwrite: true
