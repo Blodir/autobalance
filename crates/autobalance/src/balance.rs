@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 
 use good_lp::{
-    Expression, IntoAffineExpression, ProblemVariables, ResolutionError, Solution, SolverModel, WithTimeLimit, default_solver, variable
+    Expression, IntoAffineExpression, ProblemVariables, ResolutionError, Solution, SolverModel,
+    WithTimeLimit, default_solver, variable,
 };
 
 const SOLVER_TIMEOUT_SEC: f32 = 0.05;
@@ -237,12 +238,10 @@ fn solve(game: &ParsedGame, max_team_size: usize) -> Result<BalanceSolution<'_>,
         }
     }
 
-    return Ok(
-        BalanceSolution {
-            game,
-            teams: solution_teams
-        }
-    )
+    return Ok(BalanceSolution {
+        game,
+        teams: solution_teams,
+    });
 }
 
 fn round_robin(game: &ParsedGame) -> BalanceSolution<'_> {
@@ -292,5 +291,4 @@ pub fn perform(
 }
 
 #[cfg(test)]
-mod tests {
-}
+mod tests {}
