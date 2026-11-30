@@ -1,6 +1,11 @@
 use std::collections::HashMap;
 
-/// An input group with player details in the same order as `members`.
+use good_lp::{
+    Expression, IntoAffineExpression, ProblemVariables, ResolutionError, Solution, SolverModel, WithTimeLimit, default_solver, variable
+};
+
+const SOLVER_TIMEOUT_SEC: f32 = 0.05;
+
 #[derive(Debug)]
 pub struct ExpandedGroup {
     pub members: Vec<u64>,
@@ -12,7 +17,6 @@ pub struct ExpandedGroup {
     pub uncertainties: Vec<f64>,
 }
 
-/// A group assigned to a team.
 #[derive(Debug)]
 pub struct Group {
     pub members: Vec<u64>,
@@ -21,7 +25,6 @@ pub struct Group {
     pub count: usize,
 }
 
-/// Options supplied by the caller. `None` leaves the choice to the algorithm.
 #[derive(Debug, Default)]
 pub struct BalanceOptions {
     pub algorithm: Option<String>,
@@ -36,56 +39,258 @@ pub struct BalanceOptions {
     pub debug_mode: Option<bool>,
 }
 
-/// The algorithm's assignments and logs, before balance statistics are calculated.
-#[derive(Debug)]
+#[derive(Debug, Default)]
+pub struct ParsedGame {
+    pub player_ids: Vec<u64>,
+    pub names: Vec<String>,
+    /// teiserver supplies rating = mu - sigma, so the mu here is rating + sigma
+    /// this is slightly inaccurate if teiserver clips the rating at 0
+    pub mus: Vec<f64>,
+    pub sigmas: Vec<f64>,
+    pub chevs: Vec<u64>,
+    pub groups: Vec<Vec<usize>>,
+    pub team_count: usize,
+}
+
+impl ParsedGame {
+    pub fn from_groups(groups: &[ExpandedGroup], team_count: usize) -> Self {
+        let mut game = Self {
+            team_count,
+            ..Self::default()
+        };
+
+        for group in groups {
+            let start = game.player_ids.len();
+            for (index, &player_id) in group.members.iter().enumerate() {
+                let rating = group.ratings.get(index).copied().unwrap_or_default();
+                let sigma = group.uncertainties.get(index).copied().unwrap_or_default();
+                game.player_ids.push(player_id);
+                game.names
+                    .push(group.names.get(index).cloned().unwrap_or_default());
+                game.mus.push(rating + sigma);
+                game.sigmas.push(sigma);
+                game.chevs
+                    .push(group.ranks.get(index).copied().unwrap_or_default());
+            }
+            game.groups.push((start..game.player_ids.len()).collect());
+        }
+
+        game
+    }
+}
+
+#[derive(Debug, Default)]
 pub struct BalanceResult {
     pub team_groups: HashMap<usize, Vec<Group>>,
     pub team_players: HashMap<usize, Vec<u64>>,
     pub logs: Vec<String>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum BalanceError {
-    InvalidTeamCount,
+impl BalanceResult {
+    fn from_solution(solution: &BalanceSolution) -> Self {
+        let mut team_by_player = vec![0; solution.game.player_ids.len()];
+        for (team, players) in solution.teams.iter().enumerate() {
+            for &player in players {
+                team_by_player[player] = team + 1;
+            }
+        }
+
+        let mut team_groups: HashMap<_, Vec<Group>> = (1..=solution.teams.len())
+            .map(|team| (team, Vec::new()))
+            .collect();
+        for players in &solution.game.groups {
+            let Some(&first) = players.first() else {
+                continue;
+            };
+            let ratings: Vec<_> = players
+                .iter()
+                .map(|&player| solution.game.mus[player] - solution.game.sigmas[player])
+                .collect();
+            let group_rating = ratings.iter().sum();
+            team_groups
+                .get_mut(&team_by_player[first])
+                .expect("the solver assigns every player to a team")
+                .push(Group {
+                    members: players
+                        .iter()
+                        .map(|&player| solution.game.player_ids[player])
+                        .collect(),
+                    ratings,
+                    group_rating,
+                    count: players.len(),
+                });
+        }
+
+        let team_players = team_groups
+            .iter()
+            .map(|(&team, groups)| {
+                let players = groups
+                    .iter()
+                    .flat_map(|group| group.members.iter().copied())
+                    .collect();
+                (team, players)
+            })
+            .collect();
+
+        Self {
+            team_groups,
+            team_players,
+            logs: Vec::new(),
+        }
+    }
 }
 
-/// Assigns whole groups to teams in input order, cycling from team 1 to `team_count`.
+struct BalanceSolution<'a> {
+    game: &'a ParsedGame,
+    teams: Vec<Vec<usize>>,
+}
+
+fn solve(game: &ParsedGame, max_team_size: usize) -> Result<BalanceSolution<'_>, ResolutionError> {
+    let team_count = game.team_count;
+    let player_count = game.player_ids.len();
+
+    //  create decision variables:
+    let mut vars = ProblemVariables::new();
+
+    // for each team t
+    let decision_vars = (0..team_count)
+        .map(|_t| {
+            // for each player p
+            (0..player_count)
+                // pt_0_1 = player 0 is part of team 1
+                .map(|_p| vars.add(variable().binary()))
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+
+    // upper and lower bound for the sum of each teams mus
+    let upper_bound_var = vars.add(variable());
+    let lower_bound_var = vars.add(variable());
+
+    //  objective: min(upper - lower)
+    let objective: Expression = upper_bound_var - lower_bound_var;
+    let mut model = vars.minimise(objective.clone()).using(default_solver);
+
+    // constraints
+
+    //  each team has a max number of players:
+    //  for each team t
+    for t in 0..team_count {
+        model.add_constraint(
+            // sum of player variables <= max players per team
+            decision_vars[t]
+                .iter()
+                .sum::<Expression>()
+                .leq(max_team_size as f64),
+        );
+    }
+
+    //  each player is assigned to exactly 1 team:
+    //  for each player p
+    for p in 0..player_count {
+        model.add_constraint(
+            // sum all pt = 1
+            decision_vars.iter().map(|t| t[p]).sum::<Expression>().eq(1),
+        );
+    }
+
+    //  for each group
+    //      for each team t
+    //          all players in group pt should be equal to the first player in group
+    for g in &game.groups {
+        if g.len() > 1 {
+            let first = g[0];
+            let rest = g[1..].to_vec();
+            for t in 0..team_count {
+                for p in &rest {
+                    model.add_constraint(
+                        decision_vars[t][*p]
+                            .into_expression()
+                            .eq(decision_vars[t][first]),
+                    );
+                }
+            }
+        }
+    }
+
+    //  upper & lower bound variables
+    //  for each team t
+    //      sum of effective_ratings <= upper, and >= lower
+    for t in 0..team_count {
+        let s = decision_vars[t]
+            .iter()
+            .enumerate()
+            .map(|(idx, p)| *p * game.mus[idx])
+            .sum::<Expression>();
+        model.add_constraint(s.clone().geq(lower_bound_var));
+        model.add_constraint(s.leq(upper_bound_var));
+    }
+
+    let solution = model.with_time_limit(SOLVER_TIMEOUT_SEC).solve()?;
+
+    let mut solution_teams = vec![vec![]; team_count];
+    for t in 0..team_count {
+        for p in 0..player_count {
+            if solution.value(decision_vars[t][p]) > 0.5 {
+                solution_teams[t].push(p);
+            }
+        }
+    }
+
+    return Ok(
+        BalanceSolution {
+            game,
+            teams: solution_teams
+        }
+    )
+}
+
+fn round_robin(game: &ParsedGame) -> BalanceSolution<'_> {
+    let mut teams = vec![Vec::new(); game.team_count];
+    for player in 0..game.player_ids.len() {
+        teams[player % game.team_count].push(player);
+    }
+    BalanceSolution { game, teams }
+}
+
 pub fn perform(
     groups: &[ExpandedGroup],
     team_count: usize,
     _options: &BalanceOptions,
-) -> Result<BalanceResult, BalanceError> {
+) -> BalanceResult {
     if team_count == 0 {
-        return Err(BalanceError::InvalidTeamCount);
+        return BalanceResult::default();
     }
 
-    let mut team_groups: HashMap<_, Vec<Group>> =
-        (1..=team_count).map(|id| (id, Vec::new())).collect();
-
-    for (index, group) in groups.iter().enumerate() {
-        let team_id = index % team_count + 1;
-        team_groups.entry(team_id).or_default().push(Group {
-            members: group.members.clone(),
-            ratings: group.ratings.clone(),
-            group_rating: group.group_rating,
-            count: group.count,
-        });
+    let mut game = ParsedGame::from_groups(groups, team_count);
+    let player_count = game.player_ids.len();
+    if team_count == 1 || player_count == 0 {
+        return BalanceResult::from_solution(&round_robin(&game));
     }
 
-    let team_players = team_groups
-        .iter()
-        .map(|(&team_id, groups)| {
-            let players = groups
-                .iter()
-                .flat_map(|group| group.members.iter().copied())
-                .collect();
-            (team_id, players)
-        })
-        .collect();
+    // TODO in the future: lerp new player (low game count) ratings down and outliers toward the mean
 
-    Ok(BalanceResult {
-        team_groups,
-        team_players,
-        logs: Vec::new(),
-    })
+    let max_team_size = player_count.div_ceil(team_count);
+
+    // if there are less players than teams, we don't need the solver at all
+    let needs_solver = player_count > team_count;
+    if needs_solver
+        // all groups should fit into the max team size
+        && game.groups.iter().all(|group| group.len() <= max_team_size)
+        && let Ok(solution) = solve(&game, max_team_size)
+    {
+        return BalanceResult::from_solution(&solution);
+    }
+
+    // break apart groups
+    game.groups = (0..player_count).map(|player| vec![player]).collect();
+    if needs_solver && let Ok(solution) = solve(&game, max_team_size) {
+        return BalanceResult::from_solution(&solution);
+    }
+
+    BalanceResult::from_solution(&round_robin(&game))
+}
+
+#[cfg(test)]
+mod tests {
 }

@@ -1,3 +1,3 @@
 mod balance;
 
-pub use balance::{BalanceError, BalanceOptions, BalanceResult, ExpandedGroup, Group, perform};
+pub use balance::{BalanceOptions, BalanceResult, ExpandedGroup, Group, ParsedGame, perform};

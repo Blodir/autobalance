@@ -1,6 +1,47 @@
 defmodule AutobalanceTest do
   use ExUnit.Case, async: true
 
+  test "perform returns an empty result for zero teams" do
+    assert Autobalance.perform([%{members: [11]}], 0, []) ==
+             %{team_groups: %{}, team_players: %{}, logs: []}
+  end
+
+  test "perform assigns all groups to team 1 when one team is requested" do
+    groups = [%{members: [11, 12]}, %{members: [13]}]
+
+    assert %{team_groups: %{1 => assigned_groups}, team_players: %{1 => [11, 12, 13]}} =
+             Autobalance.perform(groups, 1, [])
+
+    assert Enum.map(assigned_groups, & &1.members) == [[11, 12], [13]]
+  end
+
+  test "perform returns an empty roster for each team when there are no players" do
+    assert Autobalance.perform([%{members: []}], 2, []) ==
+             %{team_groups: %{1 => [], 2 => []}, team_players: %{1 => [], 2 => []}, logs: []}
+  end
+
+  test "perform assigns one player per team when there are enough teams" do
+    groups = [%{members: [11, 12]}, %{members: [13]}]
+
+    assert %{team_players: %{1 => [11], 2 => [12], 3 => [13], 4 => []}} =
+             Autobalance.perform(groups, 4, [])
+  end
+
+  test "perform splits parties when the grouped lobby cannot fit" do
+    for parties <- [[[11, 12, 13], [14]], [[11, 12], [13, 14], [15, 16]]] do
+      groups = Enum.map(parties, &%{members: &1})
+      players = List.flatten(parties)
+      team_size = div(length(players), 2)
+
+      assert %{team_groups: team_groups, team_players: %{1 => first, 2 => second}} =
+               Autobalance.perform(groups, 2, [])
+
+      assert length(first) == team_size and length(second) == team_size
+      assert Enum.sort(first ++ second) == players
+      assert Enum.all?(List.flatten(Map.values(team_groups)), &(&1.count == 1))
+    end
+  end
+
   test "perform returns consistent team assignments for expanded groups" do
     groups = [
       %{
@@ -28,7 +69,11 @@ defmodule AutobalanceTest do
 
     assert Enum.sort(Map.keys(team_groups)) == [1, 2]
 
-    expected_groups = Enum.map(groups, &Map.take(&1, [:members, :ratings, :group_rating, :count]))
+    expected_groups = [
+      %{members: [11, 12], ratings: [10.0, 20.0], group_rating: 30.0, count: 2},
+      %{members: [13], ratings: [15.0], group_rating: 15.0, count: 1}
+    ]
+
     assert Enum.sort(List.flatten(Map.values(team_groups))) == Enum.sort(expected_groups)
 
     assert team_players ==

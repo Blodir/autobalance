@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use autobalance::{BalanceError, BalanceOptions, ExpandedGroup};
+use autobalance::{BalanceOptions, ExpandedGroup};
 use rustler::{Atom, Decoder, Error, NifMap, NifResult, Term};
 
 rustler::atoms! {
@@ -21,22 +21,30 @@ rustler::atoms! {
     fuzz_multiplier,
     shuffle_first_pick,
     debug_mode = "debug_mode?",
-    invalid_team_count,
 }
 
 struct GroupInput(ExpandedGroup);
 
 impl<'a> Decoder<'a> for GroupInput {
     fn decode(term: Term<'a>) -> NifResult<Self> {
+        let members = term.map_get(members())?.decode()?;
         Ok(Self(ExpandedGroup {
-            members: term.map_get(members())?.decode()?,
-            ratings: term.map_get(ratings())?.decode()?,
-            names: term.map_get(names())?.decode()?,
-            ranks: term.map_get(ranks())?.decode()?,
-            group_rating: term.map_get(group_rating())?.decode()?,
-            count: term.map_get(count())?.decode()?,
-            uncertainties: term.map_get(uncertainties())?.decode()?,
+            members,
+            ratings: decode_group_field(term, ratings())?,
+            names: decode_group_field(term, names())?,
+            ranks: decode_group_field(term, ranks())?,
+            group_rating: decode_group_field(term, group_rating())?,
+            count: decode_group_field(term, count())?,
+            uncertainties: decode_group_field(term, uncertainties())?,
         }))
+    }
+}
+
+fn decode_group_field<'a, T: Decoder<'a> + Default>(map: Term<'a>, key: Atom) -> NifResult<T> {
+    match map.map_get(key) {
+        Ok(value) => value.decode(),
+        Err(Error::BadArg) => Ok(T::default()),
+        Err(error) => Err(error),
     }
 }
 
@@ -112,9 +120,6 @@ fn perform(
         debug_mode: decode_option(&options, debug_mode())?,
     };
 
-    autobalance::perform(&groups, team_count, &options)
-        .map(BalanceOutput::from)
-        .map_err(|error| match error {
-            BalanceError::InvalidTeamCount => Error::Term(Box::new(invalid_team_count())),
-        })
+    let result = autobalance::perform(&groups, team_count, &options);
+    Ok(BalanceOutput::from(result))
 }
