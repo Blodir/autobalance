@@ -99,6 +99,8 @@ jobs:
           project-version: ${{ needs.test.outputs.version }}
           nif-version: '2.15'
           target: ${{ matrix.target }}
+          # An empty input disables Cross. The action treats the default "false" string as truthy.
+          use-cross: ''
           cargo-args: --locked --package autobalance_nif
       - uses: actions/upload-artifact@v7
         with:

@@ -25,7 +25,7 @@ mix test
 ## Prepare a Hex release
 
 1. Set the version in `bindings/elixir/mix.exs` and push a matching tag such as
-   `v0.1.0` to the public GitHub repository.
+   `v0.1.0` to the public GitHub repository. eg. `git push origin v0.1.0`
 2. Wait for **Build and package** to finish. The workflow uploads the NIFs to
    the GitHub Release, generates their checksums, and validates the Hex
    tarball in a clean Elixir consumer.
