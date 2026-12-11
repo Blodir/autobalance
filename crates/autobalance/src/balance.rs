@@ -146,7 +146,11 @@ struct BalanceSolution<'a> {
     teams: Vec<Vec<usize>>,
 }
 
-fn solve(game: &ParsedGame, max_team_size: usize) -> Result<BalanceSolution<'_>, ResolutionError> {
+fn solve<'a>(
+    game: &'a ParsedGame,
+    max_team_size: usize,
+    mutated_mus: &Vec<f64>
+) -> Result<BalanceSolution<'a>, ResolutionError> {
     let team_count = game.team_count;
     let player_count = game.player_ids.len();
 
@@ -221,7 +225,7 @@ fn solve(game: &ParsedGame, max_team_size: usize) -> Result<BalanceSolution<'_>,
         let s = decision_vars[t]
             .iter()
             .enumerate()
-            .map(|(idx, p)| *p * game.mus[idx])
+            .map(|(idx, p)| *p * mutated_mus[idx])
             .sum::<Expression>();
         model.add_constraint(s.clone().geq(lower_bound_var));
         model.add_constraint(s.leq(upper_bound_var));
@@ -252,6 +256,48 @@ fn round_robin(game: &ParsedGame) -> BalanceSolution<'_> {
     BalanceSolution { game, teams }
 }
 
+pub fn compute_rating_heuristics(game: &ParsedGame) -> Vec<f64> {
+    let mut mutated_mus = game.mus.clone();
+
+    let (mut first_moment, mut second_moment) = game.mus.iter()
+        .fold((0.0, 0.0), |acc, mu| {
+            (acc.0 + mu, acc.1 + mu * mu)
+        });
+    first_moment /= game.mus.len() as f64;
+    second_moment /= game.mus.len() as f64;
+    let variance = second_moment - first_moment * first_moment;
+    let std_dev = f64::sqrt(variance);
+    let one_std_dev = first_moment + std_dev;
+
+    for idx in 0..game.player_ids.len() {
+        let chev = game.chevs[idx];
+        let mut mu = game.mus[idx];
+        let sigma = game.sigmas[idx];
+
+        // weigh down low chevs
+        mu = match chev {
+            // https://www.beyondallreason.info/guide/rating-and-lobby-balance
+            // starting mu: 25
+            // starting sigma: 8.33
+            // so a new player will be treated as 8.33 mu
+            // for reference max chev with 8.33mu is about 8.33-2.5 = 5.83os
+            0 => f64::max(0.0, mu - 2.0 * sigma),
+            1 => f64::max(0.0, mu - 1.0 * sigma),
+            _ => mu,
+        };
+
+        // log compression for ratings above one standard deviation
+        // this gives slightly higher winrates for the top players in the lobby
+        // to discourage griefing in order to get better teams
+        if mu > one_std_dev && std_dev > 0.0 {
+            mu = one_std_dev + std_dev * f64::ln_1p((mu - one_std_dev) / std_dev);
+        }
+
+        mutated_mus[idx] = mu;
+    }
+    mutated_mus
+}
+
 pub fn perform(
     groups: &[ExpandedGroup],
     team_count: usize,
@@ -267,7 +313,7 @@ pub fn perform(
         return BalanceResult::from_solution(&round_robin(&game));
     }
 
-    // TODO in the future: lerp new player (low game count) ratings down and outliers toward the mean
+    let mutated_mus = compute_rating_heuristics(&game);
 
     let max_team_size = player_count.div_ceil(team_count);
 
@@ -276,14 +322,14 @@ pub fn perform(
     if needs_solver
         // all groups should fit into the max team size
         && game.groups.iter().all(|group| group.len() <= max_team_size)
-        && let Ok(solution) = solve(&game, max_team_size)
+        && let Ok(solution) = solve(&game, max_team_size, &mutated_mus)
     {
         return BalanceResult::from_solution(&solution);
     }
 
     // break apart groups
     game.groups = (0..player_count).map(|player| vec![player]).collect();
-    if needs_solver && let Ok(solution) = solve(&game, max_team_size) {
+    if needs_solver && let Ok(solution) = solve(&game, max_team_size, &mutated_mus) {
         return BalanceResult::from_solution(&solution);
     }
 
