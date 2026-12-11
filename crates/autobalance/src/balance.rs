@@ -149,7 +149,7 @@ struct BalanceSolution<'a> {
 fn solve<'a>(
     game: &'a ParsedGame,
     max_team_size: usize,
-    mutated_mus: &Vec<f64>
+    mutated_mus: &Vec<f64>,
 ) -> Result<BalanceSolution<'a>, ResolutionError> {
     let team_count = game.team_count;
     let player_count = game.player_ids.len();
@@ -259,10 +259,10 @@ fn round_robin(game: &ParsedGame) -> BalanceSolution<'_> {
 pub fn compute_rating_heuristics(game: &ParsedGame) -> Vec<f64> {
     let mut mutated_mus = game.mus.clone();
 
-    let (mut first_moment, mut second_moment) = game.mus.iter()
-        .fold((0.0, 0.0), |acc, mu| {
-            (acc.0 + mu, acc.1 + mu * mu)
-        });
+    let (mut first_moment, mut second_moment) = game
+        .mus
+        .iter()
+        .fold((0.0, 0.0), |acc, mu| (acc.0 + mu, acc.1 + mu * mu));
     first_moment /= game.mus.len() as f64;
     second_moment /= game.mus.len() as f64;
     let variance = second_moment - first_moment * first_moment;
