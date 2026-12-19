@@ -78,6 +78,52 @@ impl ParsedGame {
 
         game
     }
+
+    // modify the player's mus so that players with few hours played
+    // are slightly deflated and player much better than the rest are
+    // artificially deflated to discourage griefing
+    fn with_adjusted_mus(self) -> Self {
+        let (mut first_moment, mut second_moment) = self
+            .mus
+            .iter()
+            .fold((0.0, 0.0), |acc, mu| (acc.0 + mu, acc.1 + mu * mu));
+        first_moment /= self.mus.len() as f64;
+        second_moment /= self.mus.len() as f64;
+        let variance = second_moment - first_moment * first_moment;
+        let std_dev = f64::sqrt(variance);
+        let one_std_dev = first_moment + std_dev;
+
+        let mus = self
+            .mus
+            .into_iter()
+            .zip(self.chevs.iter())
+            .zip(self.sigmas.iter())
+            .map(|((mu, chev), sigma)| {
+                // weigh down low chevs
+                let mu = match chev {
+                    // https://www.beyondallreason.info/guide/rating-and-lobby-balance
+                    // starting mu: 25
+                    // starting sigma: 8.33
+                    // so a new player will be treated as 8.33 mu
+                    // for reference max chev with 8.33mu is about 8.33-2.5 = 5.83os
+                    0 => f64::max(0.0, mu - 2.0 * sigma),
+                    1 => f64::max(0.0, mu - 1.0 * sigma),
+                    _ => mu,
+                };
+
+                // log compression for ratings above one standard deviation
+                // this gives slightly higher winrates for the top players in the lobby
+                // to discourage griefing in order to get better teams
+                if mu > one_std_dev && std_dev > 0.0 {
+                    one_std_dev + std_dev * f64::ln_1p((mu - one_std_dev) / std_dev)
+                } else {
+                    mu
+                }
+            })
+            .collect();
+
+        Self { mus: mus, ..self }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -87,8 +133,8 @@ pub struct BalanceResult {
     pub logs: Vec<String>,
 }
 
-impl BalanceResult {
-    fn from_solution(solution: &BalanceSolution) -> Self {
+impl From<BalanceSolution<'_>> for BalanceResult {
+    fn from(solution: BalanceSolution) -> Self {
         let mut team_by_player = vec![0; solution.game.player_ids.len()];
         for (team, players) in solution.teams.iter().enumerate() {
             for &player in players {
@@ -149,7 +195,6 @@ struct BalanceSolution<'a> {
 fn solve<'a>(
     game: &'a ParsedGame,
     max_team_size: usize,
-    mutated_mus: &Vec<f64>,
 ) -> Result<BalanceSolution<'a>, ResolutionError> {
     let team_count = game.team_count;
     let player_count = game.player_ids.len();
@@ -157,12 +202,14 @@ fn solve<'a>(
     //  create decision variables:
     let mut vars = ProblemVariables::new();
 
-    // for each team t
+    // decision_vars is a 2D array where the cell [team_idx][player_idx]
+    // is set to 1 iff the player with index `player_idx` belongs to the team
+    // with index `team_idx`
     let decision_vars = (0..team_count)
+        // for each team t
         .map(|_t| {
             // for each player p
             (0..player_count)
-                // pt_0_1 = player 0 is part of team 1
                 .map(|_p| vars.add(variable().binary()))
                 .collect::<Vec<_>>()
         })
@@ -199,15 +246,15 @@ fn solve<'a>(
         );
     }
 
+    // ensure all players in the same group are assigned to the same team
     //  for each group
     //      for each team t
     //          all players in group pt should be equal to the first player in group
     for g in &game.groups {
         if g.len() > 1 {
             let first = g[0];
-            let rest = g[1..].to_vec();
             for t in 0..team_count {
-                for p in &rest {
+                for p in &g[1..] {
                     model.add_constraint(
                         decision_vars[t][*p]
                             .into_expression()
@@ -221,11 +268,13 @@ fn solve<'a>(
     //  upper & lower bound variables
     //  for each team t
     //      sum of effective_ratings <= upper, and >= lower
+    // This is what will actually drive the solver to split the players
+    // in such a way to minimize each team's mu delta
     for t in 0..team_count {
         let s = decision_vars[t]
             .iter()
-            .enumerate()
-            .map(|(idx, p)| *p * mutated_mus[idx])
+            .zip(game.mus.iter())
+            .map(|(p, mu)| *p * *mu)
             .sum::<Expression>();
         model.add_constraint(s.clone().geq(lower_bound_var));
         model.add_constraint(s.leq(upper_bound_var));
@@ -256,48 +305,6 @@ fn round_robin(game: &ParsedGame) -> BalanceSolution<'_> {
     BalanceSolution { game, teams }
 }
 
-pub fn compute_rating_heuristics(game: &ParsedGame) -> Vec<f64> {
-    let mut mutated_mus = game.mus.clone();
-
-    let (mut first_moment, mut second_moment) = game
-        .mus
-        .iter()
-        .fold((0.0, 0.0), |acc, mu| (acc.0 + mu, acc.1 + mu * mu));
-    first_moment /= game.mus.len() as f64;
-    second_moment /= game.mus.len() as f64;
-    let variance = second_moment - first_moment * first_moment;
-    let std_dev = f64::sqrt(variance);
-    let one_std_dev = first_moment + std_dev;
-
-    for idx in 0..game.player_ids.len() {
-        let chev = game.chevs[idx];
-        let mut mu = game.mus[idx];
-        let sigma = game.sigmas[idx];
-
-        // weigh down low chevs
-        mu = match chev {
-            // https://www.beyondallreason.info/guide/rating-and-lobby-balance
-            // starting mu: 25
-            // starting sigma: 8.33
-            // so a new player will be treated as 8.33 mu
-            // for reference max chev with 8.33mu is about 8.33-2.5 = 5.83os
-            0 => f64::max(0.0, mu - 2.0 * sigma),
-            1 => f64::max(0.0, mu - 1.0 * sigma),
-            _ => mu,
-        };
-
-        // log compression for ratings above one standard deviation
-        // this gives slightly higher winrates for the top players in the lobby
-        // to discourage griefing in order to get better teams
-        if mu > one_std_dev && std_dev > 0.0 {
-            mu = one_std_dev + std_dev * f64::ln_1p((mu - one_std_dev) / std_dev);
-        }
-
-        mutated_mus[idx] = mu;
-    }
-    mutated_mus
-}
-
 pub fn perform(
     groups: &[ExpandedGroup],
     team_count: usize,
@@ -307,13 +314,11 @@ pub fn perform(
         return BalanceResult::default();
     }
 
-    let mut game = ParsedGame::from_groups(groups, team_count);
+    let mut game = ParsedGame::from_groups(groups, team_count).with_adjusted_mus();
     let player_count = game.player_ids.len();
     if team_count == 1 || player_count == 0 {
-        return BalanceResult::from_solution(&round_robin(&game));
+        return BalanceResult::from(round_robin(&game));
     }
-
-    let mutated_mus = compute_rating_heuristics(&game);
 
     let max_team_size = player_count.div_ceil(team_count);
 
@@ -322,18 +327,18 @@ pub fn perform(
     if needs_solver
         // all groups should fit into the max team size
         && game.groups.iter().all(|group| group.len() <= max_team_size)
-        && let Ok(solution) = solve(&game, max_team_size, &mutated_mus)
+        && let Ok(solution) = solve(&game, max_team_size)
     {
-        return BalanceResult::from_solution(&solution);
+        return BalanceResult::from(solution);
     }
 
     // break apart groups
     game.groups = (0..player_count).map(|player| vec![player]).collect();
-    if needs_solver && let Ok(solution) = solve(&game, max_team_size, &mutated_mus) {
-        return BalanceResult::from_solution(&solution);
+    if needs_solver && let Ok(solution) = solve(&game, max_team_size) {
+        return BalanceResult::from(solution);
     }
 
-    BalanceResult::from_solution(&round_robin(&game))
+    BalanceResult::from(round_robin(&game))
 }
 
 #[cfg(test)]
