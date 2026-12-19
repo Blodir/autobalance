@@ -157,12 +157,14 @@ fn solve<'a>(
     //  create decision variables:
     let mut vars = ProblemVariables::new();
 
-    // for each team t
+    // decision_vars is a 2D array where the cell [team_idx][player_idx]
+    // is set to 1 iff the player with index `player_idx` belongs to the team
+    // with index `team_idx`
     let decision_vars = (0..team_count)
+        // for each team t
         .map(|_t| {
             // for each player p
             (0..player_count)
-                // pt_0_1 = player 0 is part of team 1
                 .map(|_p| vars.add(variable().binary()))
                 .collect::<Vec<_>>()
         })
@@ -199,6 +201,7 @@ fn solve<'a>(
         );
     }
 
+    // ensure all players in the same group are assigned to the same team
     //  for each group
     //      for each team t
     //          all players in group pt should be equal to the first player in group
@@ -221,6 +224,8 @@ fn solve<'a>(
     //  upper & lower bound variables
     //  for each team t
     //      sum of effective_ratings <= upper, and >= lower
+    // This is what will actually drive the solver to split the players
+    // in such a way to minimize each team's mu delta
     for t in 0..team_count {
         let s = decision_vars[t]
             .iter()
