@@ -87,8 +87,8 @@ pub struct BalanceResult {
     pub logs: Vec<String>,
 }
 
-impl BalanceResult {
-    fn from_solution(solution: &BalanceSolution) -> Self {
+impl From<BalanceSolution<'_>> for BalanceResult {
+    fn from(solution: BalanceSolution) -> Self {
         let mut team_by_player = vec![0; solution.game.player_ids.len()];
         for (team, players) in solution.teams.iter().enumerate() {
             for &player in players {
@@ -310,7 +310,7 @@ pub fn perform(
     let mut game = ParsedGame::from_groups(groups, team_count);
     let player_count = game.player_ids.len();
     if team_count == 1 || player_count == 0 {
-        return BalanceResult::from_solution(&round_robin(&game));
+        return BalanceResult::from(round_robin(&game));
     }
 
     let mutated_mus = compute_rating_heuristics(&game);
@@ -324,16 +324,16 @@ pub fn perform(
         && game.groups.iter().all(|group| group.len() <= max_team_size)
         && let Ok(solution) = solve(&game, max_team_size, &mutated_mus)
     {
-        return BalanceResult::from_solution(&solution);
+        return BalanceResult::from(solution);
     }
 
     // break apart groups
     game.groups = (0..player_count).map(|player| vec![player]).collect();
     if needs_solver && let Ok(solution) = solve(&game, max_team_size, &mutated_mus) {
-        return BalanceResult::from_solution(&solution);
+        return BalanceResult::from(solution);
     }
 
-    BalanceResult::from_solution(&round_robin(&game))
+    BalanceResult::from(round_robin(&game))
 }
 
 #[cfg(test)]
