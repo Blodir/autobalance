@@ -4,7 +4,7 @@ This autobalance setting has the following features:
 - doesn't respect avoids
 - weighs down 0 chev (less than 5h played) and 1 chev (less than 15h played) players before matching. This means that new players are matched as if they were lower rated than their actual match rating (which is the population mean, 17os)
 
-And experimentally: weighs down players above the standard deviation of the match. This means that the highest OS players in the lobby get a slightly better teams on average. Note that this has no effect on OS. If the game is balanced in your favor, you get less points for a win, and lose more points for a loss. The autobalance only impacts effective winrate. The rationale behind this heuristic is to discourage players from artificially keeping their rating low in order to get better teams.
+And experimentally: weighs down players above the standard deviation of the match. This means that the highest OS players in the lobby get slightly better teams on average. Note that this has no effect on OS. If the game is balanced in your favor, you get less points for a win, and lose more points for a loss. The autobalance only impacts effective winrate. The rationale behind this heuristic is to discourage players from artificially keeping their rating low in order to get better teams.
 
 This is achieved by applying log compression on ratings above mean + one standard deviation before balancing the game.
 
