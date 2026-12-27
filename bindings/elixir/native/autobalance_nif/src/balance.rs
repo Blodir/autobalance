@@ -98,7 +98,7 @@ fn decode_option<'a, T: Decoder<'a>>(
     }
 }
 
-#[rustler::nif]
+#[rustler::nif(schedule = "DirtyCpu")]
 fn perform(
     groups: Vec<GroupInput>,
     team_count: usize,
