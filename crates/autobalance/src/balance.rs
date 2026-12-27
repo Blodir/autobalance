@@ -79,9 +79,9 @@ impl ParsedGame {
         game
     }
 
-    // modify the player's mus so that players with few hours played
-    // are slightly deflated and player much better than the rest are
-    // artificially deflated to discourage griefing
+    /// applies rating heuristics:
+    /// - players with very few hours played get deflated
+    /// - mus much higher than the rest are squashed towards the mean
     fn with_adjusted_mus(self) -> Self {
         let (mut first_moment, mut second_moment) = self
             .mus
@@ -206,9 +206,7 @@ fn solve<'a>(
     // is set to 1 iff the player with index `player_idx` belongs to the team
     // with index `team_idx`
     let decision_vars = (0..team_count)
-        // for each team t
         .map(|_t| {
-            // for each player p
             (0..player_count)
                 .map(|_p| vars.add(variable().binary()))
                 .collect::<Vec<_>>()
@@ -226,7 +224,6 @@ fn solve<'a>(
     // constraints
 
     //  each team has a max number of players:
-    //  for each team t
     for t in 0..team_count {
         model.add_constraint(
             // sum of player variables <= max players per team
@@ -238,7 +235,6 @@ fn solve<'a>(
     }
 
     //  each player is assigned to exactly 1 team:
-    //  for each player p
     for p in 0..player_count {
         model.add_constraint(
             // sum all pt = 1
@@ -247,14 +243,13 @@ fn solve<'a>(
     }
 
     // ensure all players in the same group are assigned to the same team
-    //  for each group
-    //      for each team t
-    //          all players in group pt should be equal to the first player in group
     for g in &game.groups {
         if g.len() > 1 {
             let first = g[0];
             for t in 0..team_count {
                 for p in &g[1..] {
+                    // all players in the group are equal to the first
+                    // player in group
                     model.add_constraint(
                         decision_vars[t][*p]
                             .into_expression()
@@ -266,11 +261,8 @@ fn solve<'a>(
     }
 
     //  upper & lower bound variables
-    //  for each team t
-    //      sum of effective_ratings <= upper, and >= lower
-    // This is what will actually drive the solver to split the players
-    // in such a way to minimize each team's mu delta
     for t in 0..team_count {
+        // sum of team mus <= upper bound, and >= lower bound
         let s = decision_vars[t]
             .iter()
             .zip(game.mus.iter())
