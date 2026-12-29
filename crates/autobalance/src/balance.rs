@@ -28,6 +28,7 @@ pub struct Group {
 
 #[derive(Debug, Default)]
 pub struct BalanceOptions {
+    // teiserver legacy args
     pub algorithm: Option<String>,
     pub allow_groups: Option<bool>,
     pub max_deviation: Option<f64>,
@@ -38,6 +39,14 @@ pub struct BalanceOptions {
     pub fuzz_multiplier: Option<f64>,
     pub shuffle_first_pick: Option<bool>,
     pub debug_mode: Option<bool>,
+
+    // new args
+    pub high_os_bias: Option<HighOSBias>,
+}
+
+#[derive(Debug)]
+pub enum HighOSBias {
+    Logarithmic,
 }
 
 #[derive(Debug, Default)]
@@ -82,7 +91,7 @@ impl ParsedGame {
     /// applies rating heuristics:
     /// - players with very few hours played get deflated
     /// - mus much higher than the rest are squashed towards the mean
-    fn with_adjusted_mus(self) -> Self {
+    fn with_adjusted_mus(self, options: &BalanceOptions) -> Self {
         let (mut first_moment, mut second_moment) = self
             .mus
             .iter()
@@ -100,7 +109,7 @@ impl ParsedGame {
             .zip(self.sigmas.iter())
             .map(|((mu, chev), sigma)| {
                 // weigh down low chevs
-                let mu = match chev {
+                let mut mu = match chev {
                     // https://www.beyondallreason.info/guide/rating-and-lobby-balance
                     // starting mu: 25
                     // starting sigma: 8.33
@@ -108,17 +117,26 @@ impl ParsedGame {
                     // for reference max chev with 8.33mu is about 8.33-2.5 = 5.83os
                     0 => f64::max(0.0, mu - 2.0 * sigma),
                     1 => f64::max(0.0, mu - 1.0 * sigma),
+                    2 => f64::max(0.0, mu - 0.5 * sigma),
                     _ => mu,
                 };
 
-                // log compression for ratings above one standard deviation
-                // this gives slightly higher winrates for the top players in the lobby
-                // to discourage griefing in order to get better teams
-                if mu > one_std_dev && std_dev > 0.0 {
-                    one_std_dev + std_dev * f64::ln_1p((mu - one_std_dev) / std_dev)
-                } else {
-                    mu
+                if let Some(bias_opt) = &options.high_os_bias {
+                    mu = match bias_opt {
+                        // log compression for ratings above one standard deviation
+                        // this gives slightly higher winrates for the top players in the lobby
+                        // to discourage griefing in order to get better teams
+                        HighOSBias::Logarithmic => {
+                            if mu > one_std_dev && std_dev > 0.0 {
+                                one_std_dev + std_dev * f64::ln_1p((mu - one_std_dev) / std_dev)
+                            } else {
+                                mu
+                            }
+                        }
+                    };
                 }
+
+                mu
             })
             .collect();
 
@@ -300,13 +318,13 @@ fn round_robin(game: &ParsedGame) -> BalanceSolution<'_> {
 pub fn perform(
     groups: &[ExpandedGroup],
     team_count: usize,
-    _options: &BalanceOptions,
+    options: &BalanceOptions,
 ) -> BalanceResult {
     if team_count == 0 {
         return BalanceResult::default();
     }
 
-    let mut game = ParsedGame::from_groups(groups, team_count).with_adjusted_mus();
+    let mut game = ParsedGame::from_groups(groups, team_count).with_adjusted_mus(options);
     let player_count = game.player_ids.len();
     if team_count == 1 || player_count == 0 {
         return BalanceResult::from(round_robin(&game));

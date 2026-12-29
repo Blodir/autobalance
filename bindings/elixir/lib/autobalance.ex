@@ -26,6 +26,9 @@ defmodule Autobalance do
 
   @doc """
   Uses a MIP-solver to minimize the mu differentials between teams. This is effectively identical to optimizing for the trueskill game quality formula.
+
+  Pass `high_os_bias: :logarithmic` to compress very high ratings when balancing.
+  The option defaults to `nil`.
   """
   @spec perform([expanded_group()], non_neg_integer(), keyword()) :: balance_result()
   defdelegate perform(groups, team_count, opts), to: Autobalance.Native

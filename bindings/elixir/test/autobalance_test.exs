@@ -15,6 +15,19 @@ defmodule AutobalanceTest do
     assert Enum.map(assigned_groups, & &1.members) == [[11, 12], [13]]
   end
 
+  test "logarithmic high OS bias is opt-in" do
+    groups = [%{members: [11, 12, 13], ratings: [20.0, 20.0, 60.0], ranks: [2, 2, 2]}]
+
+    default_result = Autobalance.perform(groups, 1, [])
+    assert %{team_groups: %{1 => [%{ratings: [20.0, 20.0, 60.0]}]}} = default_result
+    assert Autobalance.perform(groups, 1, high_os_bias: nil) == default_result
+
+    assert %{team_groups: %{1 => [%{ratings: [20.0, 20.0, adjusted]}]}} =
+             Autobalance.perform(groups, 1, high_os_bias: :logarithmic)
+
+    assert adjusted < 60.0
+  end
+
   test "perform returns an empty roster for each team when there are no players" do
     assert Autobalance.perform([%{members: []}], 2, []) ==
              %{team_groups: %{1 => [], 2 => []}, team_players: %{1 => [], 2 => []}, logs: []}

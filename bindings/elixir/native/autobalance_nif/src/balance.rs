@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
-use autobalance::{BalanceOptions, ExpandedGroup};
+use autobalance::{BalanceOptions, ExpandedGroup, HighOSBias};
+use rustler::types::atom::nil;
 use rustler::{Atom, Decoder, Error, NifMap, NifResult, Term};
 
 rustler::atoms! {
@@ -21,6 +22,8 @@ rustler::atoms! {
     fuzz_multiplier,
     shuffle_first_pick,
     debug_mode = "debug_mode?",
+    high_os_bias,
+    logarithmic,
 }
 
 struct GroupInput(ExpandedGroup);
@@ -118,6 +121,12 @@ fn perform(
         fuzz_multiplier: decode_option(&options, fuzz_multiplier())?,
         shuffle_first_pick: decode_option(&options, shuffle_first_pick())?,
         debug_mode: decode_option(&options, debug_mode())?,
+        high_os_bias: match decode_option::<Atom>(&options, high_os_bias())? {
+            None => None,
+            Some(value) if value == nil() => None,
+            Some(value) if value == logarithmic() => Some(HighOSBias::Logarithmic),
+            Some(_) => return Err(Error::BadArg),
+        },
     };
 
     let result = autobalance::perform(&groups, team_count, &options);
