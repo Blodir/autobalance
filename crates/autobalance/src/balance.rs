@@ -46,7 +46,9 @@ pub struct BalanceOptions {
 
 #[derive(Debug)]
 pub enum HighOSBias {
-    Logarithmic,
+    /// Log compression for mu values above match mean + std_dev
+    /// Range: [0..inf], 0 approaches non-compressed mu
+    Logarithmic(f64),
 }
 
 #[derive(Debug, Default)]
@@ -100,7 +102,6 @@ impl ParsedGame {
         second_moment /= self.mus.len() as f64;
         let variance = second_moment - first_moment * first_moment;
         let std_dev = f64::sqrt(variance);
-        let one_std_dev = first_moment + std_dev;
 
         let mus = self
             .mus
@@ -121,20 +122,22 @@ impl ParsedGame {
                     _ => mu,
                 };
 
-                if let Some(bias_opt) = &options.high_os_bias {
-                    mu = match bias_opt {
-                        // log compression for ratings above one standard deviation
-                        // this gives slightly higher winrates for the top players in the lobby
-                        // to discourage griefing in order to get better teams
-                        HighOSBias::Logarithmic => {
-                            if mu > one_std_dev && std_dev > 0.0 {
-                                one_std_dev + std_dev * f64::ln_1p((mu - one_std_dev) / std_dev)
-                            } else {
-                                mu
-                            }
+                mu = match &options.high_os_bias {
+                    // log compression for ratings above one standard deviation
+                    // this gives slightly higher winrates for the top players in the lobby
+                    // to discourage griefing in order to get better teams
+                    Some(HighOSBias::Logarithmic(str)) => {
+                        let strength = f64::max(*str, 0.0001);
+                        let threshold = first_moment + std_dev;
+                        let scale = std_dev / strength;
+                        if mu > threshold && std_dev > 0.0 {
+                            threshold + scale * f64::ln_1p((mu - threshold) / scale)
+                        } else {
+                            mu
                         }
-                    };
-                }
+                    }
+                    None => mu,
+                };
 
                 mu
             })

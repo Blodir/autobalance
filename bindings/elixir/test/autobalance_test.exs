@@ -22,10 +22,19 @@ defmodule AutobalanceTest do
     assert %{team_groups: %{1 => [%{ratings: [20.0, 20.0, 60.0]}]}} = default_result
     assert Autobalance.perform(groups, 1, high_os_bias: nil) == default_result
 
-    assert %{team_groups: %{1 => [%{ratings: [20.0, 20.0, adjusted]}]}} =
-             Autobalance.perform(groups, 1, high_os_bias: :logarithmic)
+    result = Autobalance.perform(groups, 1, high_os_bias: :logarithmic)
+    assert Autobalance.perform(groups, 1, high_os_bias: {:logarithmic, 1.0}) == result
+    assert %{team_groups: %{1 => [%{ratings: [20.0, 20.0, adjusted]}]}} = result
 
     assert adjusted < 60.0
+
+    assert %{team_groups: %{1 => [%{ratings: [20.0, 20.0, stronger]}]}} =
+             Autobalance.perform(groups, 1, high_os_bias: {:logarithmic, 2})
+
+    assert stronger < adjusted
+
+    assert {:error, "unsupported value for high_os_bias"} =
+             Autobalance.perform(groups, 1, high_os_bias: {:logarithmic, -1.0})
   end
 
   test "perform returns an empty roster for each team when there are no players" do
