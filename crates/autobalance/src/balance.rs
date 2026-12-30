@@ -126,10 +126,12 @@ impl ParsedGame {
                     // log compression for ratings above one standard deviation
                     // this gives slightly higher winrates for the top players in the lobby
                     // to discourage griefing in order to get better teams
-                    Some(HighOSBias::Logarithmic(str)) => {
-                        let strength = f64::max(*str, 0.0001);
+                    Some(HighOSBias::Logarithmic(strength)) => {
+                        if *strength <= 0.0 {
+                            return mu;
+                        }
                         let threshold = first_moment + std_dev;
-                        let scale = std_dev / strength;
+                        let scale = std_dev / *strength;
                         if mu > threshold && std_dev > 0.0 {
                             threshold + scale * f64::ln_1p((mu - threshold) / scale)
                         } else {
