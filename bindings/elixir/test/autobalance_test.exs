@@ -49,16 +49,18 @@ defmodule AutobalanceTest do
   test "zero solver timeout uses round-robin after the solver attempts" do
     groups = [%{members: [11, 12]}, %{members: [13, 14]}]
 
-    assert %{team_players: %{1 => [11, 13], 2 => [12, 14]}} =
+    assert %{team_players: %{1 => [11, 13], 2 => [12, 14]}, logs: logs} =
              Autobalance.perform(groups, 2, solver_timeout_sec: 0)
+
+    assert "Time limit: 0" in logs
 
     assert {:error, "unsupported value for solver_timeout_sec"} =
              Autobalance.perform(groups, 2, solver_timeout_sec: -1)
   end
 
   test "perform returns an empty roster for each team when there are no players" do
-    assert Autobalance.perform([%{members: []}], 2, []) ==
-             %{team_groups: %{1 => [], 2 => []}, team_players: %{1 => [], 2 => []}, logs: []}
+    assert %{team_groups: %{1 => [], 2 => []}, team_players: %{1 => [], 2 => []}} =
+             Autobalance.perform([%{members: []}], 2, [])
   end
 
   test "perform assigns one player per team when there are enough teams" do
@@ -126,6 +128,7 @@ defmodule AutobalanceTest do
                {team_id, Enum.flat_map(assigned_groups, & &1.members)}
              end)
 
-    assert is_list(logs) and Enum.all?(logs, &is_binary/1)
+    assert "Algorithm: MIP-solver" in logs
+    assert Enum.all?(logs, &is_binary/1)
   end
 end

@@ -161,8 +161,8 @@ pub struct BalanceResult {
     pub logs: Vec<String>,
 }
 
-impl From<BalanceSolution<'_>> for BalanceResult {
-    fn from(solution: BalanceSolution) -> Self {
+impl BalanceResult {
+    fn from_solution(solution: BalanceSolution<'_>, logs: Vec<String>) -> Self {
         let mut team_by_player = vec![0; solution.game.player_ids.len()];
         for (team, players) in solution.teams.iter().enumerate() {
             for &player in players {
@@ -210,7 +210,7 @@ impl From<BalanceSolution<'_>> for BalanceResult {
         Self {
             team_groups,
             team_players,
-            logs: Vec::new(),
+            logs,
         }
     }
 }
@@ -220,10 +220,11 @@ struct BalanceSolution<'a> {
     teams: Vec<Vec<usize>>,
 }
 
-fn solve<'a>(
+fn solve<'a, 'b>(
     game: &'a ParsedGame,
     max_team_size: usize,
     timeout: f64,
+    logs: &'b mut Vec<String>,
 ) -> Result<BalanceSolution<'a>, ResolutionError> {
     let team_count = game.team_count;
     let player_count = game.player_ids.len();
@@ -312,10 +313,16 @@ fn solve<'a>(
         }
     }
 
-    return Ok(BalanceSolution {
+    let status = solution.status();
+    let inner = solution.into_inner();
+    let stats = inner.stats();
+    logs.push(format!("Solve time: {:.2} ms", stats.elapsed.as_secs_f64() * 1_000.0));
+    logs.push(format!("Status: {status:?}"));
+
+    Ok(BalanceSolution {
         game,
         teams: solution_teams,
-    });
+    })
 }
 
 fn round_robin(game: &ParsedGame) -> BalanceSolution<'_> {
@@ -335,34 +342,60 @@ pub fn perform(
         return BalanceResult::default();
     }
 
-    let mut game = ParsedGame::from_groups(groups, team_count).with_adjusted_mus(options);
-    let player_count = game.player_ids.len();
-    if team_count == 1 || player_count == 0 {
-        return BalanceResult::from(round_robin(&game));
-    }
-
-    let max_team_size = player_count.div_ceil(team_count);
     let timeout = options
         .solver_timeout_sec
         .unwrap_or(DEFAULT_SOLVER_TIMEOUT_SEC);
 
+    let mut logs: Vec<String> = vec![
+        "Algorithm: MIP-solver".into(),
+        "---------------------".into(),
+        format!("Time limit: {}", timeout),
+        format!("Low chev bias: {:?}", options.low_chev_bias),
+        format!("High OS bias: {:?}", options.high_os_bias),
+        "---------------------".into(),
+    ];
+
+    let mut game = ParsedGame::from_groups(groups, team_count).with_adjusted_mus(options);
+
+    logs.extend([
+        format!("Teams: {}", game.team_count),
+        format!("Groups: {}", game.groups.len()),
+        "---------------------".into(),
+    ]);
+
+    let player_count = game.player_ids.len();
+    if team_count == 1 || player_count == 0 {
+        return BalanceResult::from_solution(round_robin(&game), logs);
+    }
+
+    let max_team_size = player_count.div_ceil(team_count);
     // if there are less players than teams, we don't need the solver at all
     let needs_solver = player_count > team_count;
     if needs_solver
         // all groups should fit into the max team size
         && game.groups.iter().all(|group| group.len() <= max_team_size)
-        && let Ok(solution) = solve(&game, max_team_size, timeout)
+        && let Ok(solution) = solve(&game, max_team_size, timeout, &mut logs)
     {
-        return BalanceResult::from(solution);
+        logs.push("Solver succeeded with groups intact.".into());
+        return BalanceResult::from_solution(solution, logs);
     }
 
     // break apart groups
     game.groups = (0..player_count).map(|player| vec![player]).collect();
-    if needs_solver && let Ok(solution) = solve(&game, max_team_size, timeout) {
-        return BalanceResult::from(solution);
+    if needs_solver && let Ok(solution) = solve(&game, max_team_size, timeout, &mut logs) {
+        logs.push("Solver succeeded, but groups were disbanded.".into());
+        return BalanceResult::from_solution(solution, logs);
     }
 
-    BalanceResult::from(round_robin(&game))
+    logs.push(
+        if needs_solver {
+            "Solver failed to find a satisfying solution.".into()
+        } else {
+            "Solver was not necessary.".into()
+        }
+    );
+
+    BalanceResult::from_solution(round_robin(&game), logs)
 }
 
 #[cfg(test)]
