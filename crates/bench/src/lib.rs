@@ -1,4 +1,8 @@
+mod fixed_lobby;
+
 use std::f64::consts::SQRT_2;
+
+pub use fixed_lobby::run_fixed_lobby;
 
 // Teiserver's pinned OpenSkill fork sets beta to half the initial sigma (25 / 3).
 // https://github.com/beyond-all-reason/openskill.ex/blob/702fc16bfdf4f97f5bc192e9b38ea61244f519b5/lib/openskill/environment.ex#L2-L5

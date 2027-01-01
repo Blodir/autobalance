@@ -26,7 +26,14 @@ defmodule Autobalance do
 
   @doc """
   Uses a MIP-solver to minimize the mu differentials between teams. This is effectively identical to optimizing for the trueskill game quality formula.
+
+  `solver_timeout_sec` sets the time budget in seconds for each solver attempt (max 2). Default: `0.05`.
+
+  `high_os_bias: {:logarithmic, strength}` deflates high rated outliers, effectively increasing their winrate. Default: `nil`.
+
+  `low_chev_bias: true` deflates new player ratings (chev 1-3). Default: `false`.
   """
-  @spec perform([expanded_group()], non_neg_integer(), keyword()) :: balance_result()
+  @spec perform([expanded_group()], non_neg_integer(), keyword()) ::
+          balance_result() | {:error, String.t()}
   defdelegate perform(groups, team_count, opts), to: Autobalance.Native
 end

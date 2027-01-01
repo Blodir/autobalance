@@ -1,6 +1,8 @@
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
-use autobalance::{BalanceOptions, ExpandedGroup};
+use autobalance::{BalanceOptions, ExpandedGroup, HighOSBias};
+use rustler::types::atom::nil;
 use rustler::{Atom, Decoder, Error, NifMap, NifResult, Term};
 
 rustler::atoms! {
@@ -21,6 +23,10 @@ rustler::atoms! {
     fuzz_multiplier,
     shuffle_first_pick,
     debug_mode = "debug_mode?",
+    solver_timeout_sec,
+    high_os_bias,
+    logarithmic,
+    low_chev_bias,
 }
 
 struct GroupInput(ExpandedGroup);
@@ -98,6 +104,27 @@ fn decode_option<'a, T: Decoder<'a>>(
     }
 }
 
+fn decode_high_os_bias(term: Option<&Term<'_>>) -> NifResult<Option<HighOSBias>> {
+    let Some(term) = term else {
+        return Ok(None);
+    };
+
+    match term.decode::<Atom>() {
+        Ok(mode) if mode == nil() => return Ok(None),
+        Ok(mode) if mode == logarithmic() => return Ok(Some(HighOSBias::Logarithmic(1.0))),
+        _ => {}
+    }
+
+    match term.decode::<(Atom, f64)>() {
+        Ok((mode, strength))
+            if mode == logarithmic() && strength.is_finite() && strength >= 0.0 =>
+        {
+            Ok(Some(HighOSBias::Logarithmic(strength)))
+        }
+        _ => Err(Error::Term(Box::new("unsupported value for high_os_bias"))),
+    }
+}
+
 #[rustler::nif(schedule = "DirtyCpu")]
 fn perform(
     groups: Vec<GroupInput>,
@@ -107,6 +134,18 @@ fn perform(
     let groups: Vec<_> = groups.into_iter().map(|group| group.0).collect();
     // The first occurrence of a key wins in an Elixir keyword list.
     let options = options.into_iter().rev().collect();
+    let solver_timeout_sec = decode_option::<f64>(&options, solver_timeout_sec())?;
+    if let Some(seconds) = solver_timeout_sec {
+        let deadline = Duration::try_from_secs_f64(seconds)
+            .ok()
+            .and_then(|duration| Instant::now().checked_add(duration));
+        if deadline.is_none() {
+            return Err(Error::Term(Box::new(
+                "unsupported value for solver_timeout_sec",
+            )));
+        }
+    }
+
     let options = BalanceOptions {
         algorithm: decode_option(&options, algorithm())?,
         allow_groups: decode_option(&options, allow_groups())?,
@@ -118,6 +157,9 @@ fn perform(
         fuzz_multiplier: decode_option(&options, fuzz_multiplier())?,
         shuffle_first_pick: decode_option(&options, shuffle_first_pick())?,
         debug_mode: decode_option(&options, debug_mode())?,
+        solver_timeout_sec,
+        high_os_bias: decode_high_os_bias(options.get(&high_os_bias()))?,
+        low_chev_bias: decode_option(&options, low_chev_bias())?,
     };
 
     let result = autobalance::perform(&groups, team_count, &options);
