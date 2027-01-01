@@ -316,7 +316,10 @@ fn solve<'a, 'b>(
     let status = solution.status();
     let inner = solution.into_inner();
     let stats = inner.stats();
-    logs.push(format!("Solve time: {:.2} ms", stats.elapsed.as_secs_f64() * 1_000.0));
+    logs.push(format!(
+        "Solve time: {:.2} ms",
+        stats.elapsed.as_secs_f64() * 1_000.0
+    ));
     logs.push(format!("Status: {status:?}"));
 
     Ok(BalanceSolution {
@@ -387,13 +390,11 @@ pub fn perform(
         return BalanceResult::from_solution(solution, logs);
     }
 
-    logs.push(
-        if needs_solver {
-            "Solver failed to find a satisfying solution.".into()
-        } else {
-            "Solver was not necessary.".into()
-        }
-    );
+    logs.push(if needs_solver {
+        "Solver failed to find a satisfying solution.".into()
+    } else {
+        "Solver was not necessary.".into()
+    });
 
     BalanceResult::from_solution(round_robin(&game), logs)
 }
