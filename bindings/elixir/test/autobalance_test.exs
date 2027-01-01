@@ -37,6 +37,25 @@ defmodule AutobalanceTest do
              Autobalance.perform(groups, 1, high_os_bias: {:logarithmic, -1.0})
   end
 
+  test "low chev bias is opt-in" do
+    groups = [%{members: [11], ratings: [10.0], ranks: [1], uncertainties: [2.0]}]
+
+    assert %{team_groups: %{1 => [%{ratings: [10.0]}]}} = Autobalance.perform(groups, 1, [])
+
+    assert %{team_groups: %{1 => [%{ratings: [8.0]}]}} =
+             Autobalance.perform(groups, 1, low_chev_bias: true)
+  end
+
+  test "zero solver timeout uses round-robin after the solver attempts" do
+    groups = [%{members: [11, 12]}, %{members: [13, 14]}]
+
+    assert %{team_players: %{1 => [11, 13], 2 => [12, 14]}} =
+             Autobalance.perform(groups, 2, solver_timeout_sec: 0)
+
+    assert {:error, "unsupported value for solver_timeout_sec"} =
+             Autobalance.perform(groups, 2, solver_timeout_sec: -1)
+  end
+
   test "perform returns an empty roster for each team when there are no players" do
     assert Autobalance.perform([%{members: []}], 2, []) ==
              %{team_groups: %{1 => [], 2 => []}, team_players: %{1 => [], 2 => []}, logs: []}

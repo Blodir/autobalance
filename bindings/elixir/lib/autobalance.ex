@@ -27,9 +27,11 @@ defmodule Autobalance do
   @doc """
   Uses a MIP-solver to minimize the mu differentials between teams. This is effectively identical to optimizing for the trueskill game quality formula.
 
-  Pass `high_os_bias: {:logarithmic, strength}` to compress very high ratings
-  when balancing. Strength is a finite, non-negative number. Passing
-  `high_os_bias: :logarithmic` uses strength `1.0`. The option defaults to `nil`.
+  `solver_timeout_sec` sets the time budget in seconds for each solver attempt (max 2). Default: `0.05`.
+
+  `high_os_bias: {:logarithmic, strength}` deflates high rated outliers, effectively increasing their winrate. Default: `nil`.
+
+  `low_chev_bias: true` deflates new player ratings (chev 1-3). Default: `false`.
   """
   @spec perform([expanded_group()], non_neg_integer(), keyword()) ::
           balance_result() | {:error, String.t()}

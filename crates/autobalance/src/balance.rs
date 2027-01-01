@@ -5,7 +5,7 @@ use good_lp::{
     WithTimeLimit, default_solver, variable,
 };
 
-const SOLVER_TIMEOUT_SEC: f32 = 0.05;
+const DEFAULT_SOLVER_TIMEOUT_SEC: f64 = 0.05;
 
 #[derive(Debug)]
 pub struct ExpandedGroup {
@@ -41,13 +41,15 @@ pub struct BalanceOptions {
     pub debug_mode: Option<bool>,
 
     // new args
+    pub solver_timeout_sec: Option<f64>,
     pub high_os_bias: Option<HighOSBias>,
+    pub low_chev_bias: Option<bool>,
 }
 
 #[derive(Debug)]
 pub enum HighOSBias {
     /// Log compression for mu values above match mean + std_dev
-    /// Range: [0..inf], 0 approaches non-compressed mu
+    /// Range: [0..inf], 0 is equivalent to non-compressed mu
     Logarithmic(f64),
 }
 
@@ -110,15 +112,18 @@ impl ParsedGame {
             .zip(self.sigmas.iter())
             .map(|((mu, chev), sigma)| {
                 // weigh down low chevs
-                let mut mu = match chev {
-                    // https://www.beyondallreason.info/guide/rating-and-lobby-balance
-                    // starting mu: 25
-                    // starting sigma: 8.33
-                    // so a new player will be treated as 8.33 mu
-                    // for reference max chev with 8.33mu is about 8.33-2.5 = 5.83os
-                    0 => f64::max(0.0, mu - 2.0 * sigma),
-                    1 => f64::max(0.0, mu - 1.0 * sigma),
-                    2 => f64::max(0.0, mu - 0.5 * sigma),
+                let mut mu = match &options.low_chev_bias {
+                    Some(true) => match chev {
+                        // https://www.beyondallreason.info/guide/rating-and-lobby-balance
+                        // starting mu: 25
+                        // starting sigma: 8.33
+                        // so a new player will be treated as 8.33 mu
+                        // for reference max chev with 8.33mu is about 8.33-2.5 = 5.83os
+                        0 => f64::max(0.0, mu - 2.0 * sigma),
+                        1 => f64::max(0.0, mu - 1.0 * sigma),
+                        2 => f64::max(0.0, mu - 0.5 * sigma),
+                        _ => mu,
+                    },
                     _ => mu,
                 };
 
@@ -218,6 +223,7 @@ struct BalanceSolution<'a> {
 fn solve<'a>(
     game: &'a ParsedGame,
     max_team_size: usize,
+    timeout: f64,
 ) -> Result<BalanceSolution<'a>, ResolutionError> {
     let team_count = game.team_count;
     let player_count = game.player_ids.len();
@@ -295,7 +301,7 @@ fn solve<'a>(
         model.add_constraint(s.leq(upper_bound_var));
     }
 
-    let solution = model.with_time_limit(SOLVER_TIMEOUT_SEC).solve()?;
+    let solution = model.with_time_limit(timeout).solve()?;
 
     let mut solution_teams = vec![vec![]; team_count];
     for t in 0..team_count {
@@ -336,20 +342,23 @@ pub fn perform(
     }
 
     let max_team_size = player_count.div_ceil(team_count);
+    let timeout = options
+        .solver_timeout_sec
+        .unwrap_or(DEFAULT_SOLVER_TIMEOUT_SEC);
 
     // if there are less players than teams, we don't need the solver at all
     let needs_solver = player_count > team_count;
     if needs_solver
         // all groups should fit into the max team size
         && game.groups.iter().all(|group| group.len() <= max_team_size)
-        && let Ok(solution) = solve(&game, max_team_size)
+        && let Ok(solution) = solve(&game, max_team_size, timeout)
     {
         return BalanceResult::from(solution);
     }
 
     // break apart groups
     game.groups = (0..player_count).map(|player| vec![player]).collect();
-    if needs_solver && let Ok(solution) = solve(&game, max_team_size) {
+    if needs_solver && let Ok(solution) = solve(&game, max_team_size, timeout) {
         return BalanceResult::from(solution);
     }
 

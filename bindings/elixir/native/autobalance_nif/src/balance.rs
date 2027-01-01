@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use autobalance::{BalanceOptions, ExpandedGroup, HighOSBias};
 use rustler::types::atom::nil;
@@ -22,8 +23,10 @@ rustler::atoms! {
     fuzz_multiplier,
     shuffle_first_pick,
     debug_mode = "debug_mode?",
+    solver_timeout_sec,
     high_os_bias,
     logarithmic,
+    low_chev_bias,
 }
 
 struct GroupInput(ExpandedGroup);
@@ -131,6 +134,18 @@ fn perform(
     let groups: Vec<_> = groups.into_iter().map(|group| group.0).collect();
     // The first occurrence of a key wins in an Elixir keyword list.
     let options = options.into_iter().rev().collect();
+    let solver_timeout_sec = decode_option::<f64>(&options, solver_timeout_sec())?;
+    if let Some(seconds) = solver_timeout_sec {
+        let deadline = Duration::try_from_secs_f64(seconds)
+            .ok()
+            .and_then(|duration| Instant::now().checked_add(duration));
+        if deadline.is_none() {
+            return Err(Error::Term(Box::new(
+                "unsupported value for solver_timeout_sec",
+            )));
+        }
+    }
+
     let options = BalanceOptions {
         algorithm: decode_option(&options, algorithm())?,
         allow_groups: decode_option(&options, allow_groups())?,
@@ -142,7 +157,9 @@ fn perform(
         fuzz_multiplier: decode_option(&options, fuzz_multiplier())?,
         shuffle_first_pick: decode_option(&options, shuffle_first_pick())?,
         debug_mode: decode_option(&options, debug_mode())?,
+        solver_timeout_sec,
         high_os_bias: decode_high_os_bias(options.get(&high_os_bias()))?,
+        low_chev_bias: decode_option(&options, low_chev_bias())?,
     };
 
     let result = autobalance::perform(&groups, team_count, &options);
